@@ -1,0 +1,287 @@
+// Combined Bottom Panel Script
+// Sources: WaveTrend [LazyBear] | Volume Flow Indicator [LazyBear] | Technical Ratings [TradingView]
+// Consolidates: more.txt (WaveTrend) + superetrend.txt (VFI) + Tratings.txt (Tech Ratings)
+//
+// NOTE ON SCALING: WaveTrend oscillates ~±100, VFI ~±2, Tech Ratings ±1.
+// Right-click any plot → "Scale to right/left" or use "Add scale" to separate visually if desired.
+//@version=5
+indicator("WaveTrend + VFI + Tech Ratings", "WT+VFI+TR", precision=2)
+
+import TradingView/TechnicalRating/3 as TVtr
+
+//---------------------------------------------------------------------------------------------------------------------}
+// GROUPS
+//---------------------------------------------------------------------------------------------------------------------{
+WT_GROUP  = "WaveTrend"
+VFI_GROUP = "Volume Flow Indicator"
+TR_GROUP  = "Technical Ratings"
+TR_MTF    = "Show MTF"
+TR_TABLE  = "Table Settings"
+
+//---------------------------------------------------------------------------------------------------------------------}
+// INPUTS — WAVETREND [LazyBear]
+//---------------------------------------------------------------------------------------------------------------------{
+wt_n1         = input.int(  10,   "Channel Length",       group = WT_GROUP)
+wt_n2         = input.int(  21,   "Average Length",       group = WT_GROUP)
+wt_obLevel1   = input.int(  60,   "OB Level 1",           group = WT_GROUP)
+wt_obLevel2   = input.int(  53,   "OB Level 2 (dashed)",  group = WT_GROUP)
+wt_osLevel1   = input.int( -60,   "OS Level 1",           group = WT_GROUP)
+wt_osLevel2   = input.int( -53,   "OS Level 2 (dashed)",  group = WT_GROUP)
+wt_showWT     = input.bool( true,  "Show WaveTrend",       group = WT_GROUP)
+
+//---------------------------------------------------------------------------------------------------------------------}
+// INPUTS — VOLUME FLOW INDICATOR [LazyBear]
+//---------------------------------------------------------------------------------------------------------------------{
+vfi_length      = input.int(   130,   "VFI Length",          group = VFI_GROUP)
+vfi_coef        = input.float( 0.2,   "Coef",                group = VFI_GROUP)
+vfi_vcoef       = input.float( 2.5,   "Max Vol Cutoff",      group = VFI_GROUP)
+vfi_signalLen   = input.int(   5,     "Signal Length",        group = VFI_GROUP)
+vfi_smoothVFI   = input.bool(  false, "Smooth VFI (SMA)",     group = VFI_GROUP)
+vfi_showHisto   = input.bool(  false, "Show Histogram",       group = VFI_GROUP)
+vfi_showVFI     = input.bool(  true,  "Show VFI",             group = VFI_GROUP)
+
+//---------------------------------------------------------------------------------------------------------------------}
+// INPUTS — TECHNICAL RATINGS [TradingView]
+//---------------------------------------------------------------------------------------------------------------------{
+float TR_LEVEL_STRONG = 0.5
+float TR_LEVEL_WEAK   = 0.1
+
+tr_timeframe      = input.timeframe("",    "Indicator Timeframe", group = TR_GROUP)
+tr_ratingSignal   = input.string("All",    "Rating Based On",     group = TR_GROUP, options = ["MAs", "Oscillators", "All"])
+tr_plotConfirmed  = input.bool(false,      "Plot Confirmed Only",  group = TR_GROUP,
+     tooltip = "If enabled and the indicator's timeframe is higher than the chart's, the plotted rating updates only after a confirmed bar.")
+tr_showTR         = input.bool(true,       "Show Tech Ratings",    group = TR_GROUP)
+
+// MTF inputs
+tr_useMtf1 = input.bool(false, "",       inline = "mtf1", group = TR_MTF)
+tr_mtf1    = input.timeframe("60",  "",  inline = "mtf1", group = TR_MTF)
+tr_useMtf2 = input.bool(false, "",       inline = "mtf2", group = TR_MTF)
+tr_mtf2    = input.timeframe("240", "",  inline = "mtf2", group = TR_MTF)
+tr_useMtf3 = input.bool(true,  "",       inline = "mtf3", group = TR_MTF)
+tr_mtf3    = input.timeframe("1D",  "",  inline = "mtf3", group = TR_MTF)
+tr_useMtf4 = input.bool(true,  "",       inline = "mtf4", group = TR_MTF)
+tr_mtf4    = input.timeframe("1W",  "",  inline = "mtf4", group = TR_MTF)
+tr_useMtf5 = input.bool(true,  "",       inline = "mtf5", group = TR_MTF)
+tr_mtf5    = input.timeframe("1M",  "",  inline = "mtf5", group = TR_MTF)
+
+// Table appearance
+tr_tableSize    = input.string("small",  "Size",     inline = "tsize",  group = TR_TABLE, options = ["tiny","small","normal","large","huge","auto"])
+tr_tableYPos    = input.string("middle", "Position", inline = "tpos",   group = TR_TABLE, options = ["top","middle","bottom"])
+tr_tableXPos    = input.string("right",  "",         inline = "tpos",   group = TR_TABLE, options = ["left","center","right"])
+tr_colText      = input.color(#ffffff,   "Text",     inline = "tcol",   group = TR_TABLE)
+tr_colBuy       = input.color(#5b9cf6,   "Buy",      inline = "tbuy",   group = TR_TABLE)
+tr_colStrongBuy = input.color(#2962ff,   "",         inline = "tbuy",   group = TR_TABLE)
+tr_colNeutral   = input.color(#a8adbc,   "Neutral",  inline = "tneut",  group = TR_TABLE)
+tr_colSell      = input.color(#ef9a9a,   "Sell",     inline = "tsell",  group = TR_TABLE)
+tr_colStrongSell= input.color(#f44336,   "",         inline = "tsell",  group = TR_TABLE)
+tr_colHeader    = input.color(#295b79,   "Headers",  inline = "thead",  group = TR_TABLE)
+
+//---------------------------------------------------------------------------------------------------------------------}
+// CALCULATIONS — WAVETREND
+//---------------------------------------------------------------------------------------------------------------------{
+wt_ap   = hlc3
+wt_esa  = ta.ema(wt_ap, wt_n1)
+wt_d    = ta.ema(math.abs(wt_ap - wt_esa), wt_n1)
+wt_ci   = (wt_ap - wt_esa) / (0.015 * wt_d)
+wt_tci  = ta.ema(wt_ci, wt_n2)
+wt1     = wt_tci
+wt2     = ta.sma(wt1, 4)
+
+//---------------------------------------------------------------------------------------------------------------------}
+// CALCULATIONS — VFI
+//---------------------------------------------------------------------------------------------------------------------{
+vfi_ma(x, y) => vfi_smoothVFI ? ta.sma(x, y) : x
+
+vfi_typical  = hlc3
+vfi_inter    = math.log(vfi_typical) - math.log(vfi_typical[1])
+vfi_vinter   = ta.stdev(vfi_inter, 30)
+vfi_cutoff   = vfi_coef * vfi_vinter * close
+vfi_vave     = ta.sma(volume, vfi_length)[1]
+vfi_vmax     = vfi_vave * vfi_vcoef
+vfi_vc       = volume < vfi_vmax ? volume : vfi_vmax
+vfi_mf       = vfi_typical - vfi_typical[1]
+vfi_vcp      = vfi_mf > vfi_cutoff ? vfi_vc : vfi_mf < -vfi_cutoff ? -vfi_vc : 0
+
+vfi_val      = vfi_ma(math.sum(vfi_vcp, vfi_length) / vfi_vave, 3)
+vfi_signal   = ta.ema(vfi_val, vfi_signalLen)
+vfi_d        = vfi_val - vfi_signal
+
+//---------------------------------------------------------------------------------------------------------------------}
+// CALCULATIONS — TECHNICAL RATINGS
+//---------------------------------------------------------------------------------------------------------------------{
+// Helper: retrieve rating status for a given timeframe (returns na tuple when disabled)
+tr_reqRatingStatus(string tf, bool enable, float ratingTotal, float ratingOsc, float ratingMA) =>
+    if enable
+        request.security("", tf,
+             [TVtr.ratingStatus(ratingTotal), TVtr.ratingStatus(ratingOsc), TVtr.ratingStatus(ratingMA)])
+
+// Cell background color by status string
+tr_cellBgColor(string status) =>
+    color c = switch status
+        "Sell"         => tr_colSell
+        "Strong\nSell" => tr_colStrongSell
+        "Buy"          => tr_colBuy
+        "Strong\nBuy " => tr_colStrongBuy
+        "Neutral"      => tr_colNeutral
+        "-"            => tr_colNeutral
+        =>                tr_colHeader
+    c
+
+// Cell text alignment
+tr_cellAlign(string cellText) =>
+    switch
+        cellText == "MAs" or cellText == "Osc" or cellText == "All" or cellText == "-" => text.align_center
+        => text.align_left
+
+// Add cell method
+method tr_addCell(table t, int column, int row, string cellText, color textColor, string textSize) =>
+    t.cell(column, row, cellText,
+         text_color   = textColor,
+         text_halign  = tr_cellAlign(cellText),
+         bgcolor      = tr_cellBgColor(cellText),
+         text_size    = textSize)
+
+// Current TF string (non-empty)
+string tr_currentTf = tr_timeframe == "" ? timeframe.period : tr_timeframe
+
+// Timeframe & enabled arrays
+var array<string> tr_timeframes = array.from("TF", tr_currentTf, tr_mtf1, tr_mtf2, tr_mtf3, tr_mtf4, tr_mtf5)
+var array<bool>   tr_enabled    = array.from(true, true, tr_useMtf1, tr_useMtf2, tr_useMtf3, tr_useMtf4, tr_useMtf5)
+
+// Deactivate duplicate timeframes on first bar
+if barstate.isfirst
+    for [i, enable] in tr_enabled
+        if not enable or i == 0
+            continue
+        for j = 0 to i - 1
+            if not tr_enabled.get(j)
+                continue
+            if tr_timeframes.get(j) == tr_timeframes.get(i)
+                tr_enabled.set(i, false)
+                break
+
+// Compute ratings
+[tr_rt, tr_ro, tr_rma] = TVtr.calcRatingAll()
+
+// Request status for each enabled timeframe
+[sTotal0,sOsc0,sMA0] = tr_reqRatingStatus(tr_timeframes.get(1), tr_enabled.get(1), tr_rt, tr_ro, tr_rma)
+[sTotal1,sOsc1,sMA1] = tr_reqRatingStatus(tr_timeframes.get(2), tr_enabled.get(2), tr_rt, tr_ro, tr_rma)
+[sTotal2,sOsc2,sMA2] = tr_reqRatingStatus(tr_timeframes.get(3), tr_enabled.get(3), tr_rt, tr_ro, tr_rma)
+[sTotal3,sOsc3,sMA3] = tr_reqRatingStatus(tr_timeframes.get(4), tr_enabled.get(4), tr_rt, tr_ro, tr_rma)
+[sTotal4,sOsc4,sMA4] = tr_reqRatingStatus(tr_timeframes.get(5), tr_enabled.get(5), tr_rt, tr_ro, tr_rma)
+[sTotal5,sOsc5,sMA5] = tr_reqRatingStatus(tr_timeframes.get(6), tr_enabled.get(6), tr_rt, tr_ro, tr_rma)
+
+array<string> tr_allRatings = array.from("All", sTotal0, sTotal1, sTotal2, sTotal3, sTotal4, sTotal5)
+array<string> tr_oscRatings = array.from("Osc", sOsc0,   sOsc1,   sOsc2,   sOsc3,   sOsc4,   sOsc5)
+array<string> tr_maRatings  = array.from("MAs", sMA0,    sMA1,    sMA2,    sMA3,    sMA4,    sMA5)
+
+// Table
+var table tr_display = table.new(
+     tr_tableYPos + "_" + tr_tableXPos, 4, 7,
+     frame_color = color.white, frame_width = 2,
+     border_width = 1, border_color = color.white)
+
+if barstate.islast and tr_showTR
+    int row = 0
+    for [i, enable] in tr_enabled
+        if not enable
+            continue
+        tr_display.tr_addCell(0, row, tr_timeframes.get(i), tr_colText, tr_tableSize)
+        switch tr_ratingSignal
+            "All" =>
+                tr_display.tr_addCell(1, row, tr_maRatings.get(i),  tr_colText, tr_tableSize)
+                tr_display.tr_addCell(2, row, tr_oscRatings.get(i), tr_colText, tr_tableSize)
+                tr_display.tr_addCell(3, row, tr_allRatings.get(i), tr_colText, tr_tableSize)
+            "Oscillators" =>
+                tr_display.tr_addCell(1, row, tr_oscRatings.get(i), tr_colText, tr_tableSize)
+            "MAs" =>
+                tr_display.tr_addCell(1, row, tr_maRatings.get(i),  tr_colText, tr_tableSize)
+        row += 1
+
+// Plot values for the main rating series
+[tr_plotTotal, tr_plotOsc, tr_plotMA] = switch
+    tr_plotConfirmed and timeframe.in_seconds(tr_currentTf) > timeframe.in_seconds() =>
+        request.security("", tr_currentTf, [tr_rt[1], tr_ro[1], tr_rma[1]], lookahead = barmerge.lookahead_on)
+    => request.security("", tr_currentTf, [tr_rt, tr_ro, tr_rma])
+
+float tr_userRating = switch tr_ratingSignal
+    "MAs"         => tr_plotMA
+    "Oscillators" => tr_plotOsc
+    =>               tr_plotTotal
+
+// Gradient for rating column
+bool  tr_condBuy      = tr_userRating >  TR_LEVEL_WEAK
+bool  tr_condSell     = tr_userRating < -TR_LEVEL_WEAK
+float tr_valsBuy      = tr_condBuy  ? tr_userRating : 0
+float tr_valsSell     = tr_condSell ? tr_userRating : 0
+int   tr_risingBuys   = TVtr.countRising(tr_valsBuy)
+int   tr_fallingSells = TVtr.countRising(tr_valsSell)
+int   tr_gradLvl      = tr_condBuy ? tr_risingBuys : tr_condSell ? tr_fallingSells : 0
+color tr_buyColor     = color.from_gradient(tr_userRating,  0.0, 0.2, tr_colNeutral, tr_colStrongBuy)
+color tr_sellColor    = color.from_gradient(tr_userRating, -0.2, 0.0, tr_colStrongSell, tr_colNeutral)
+color tr_gradColor    = color.from_gradient(tr_userRating, -0.2, 0.2, tr_sellColor, tr_buyColor)
+
+// Raise error if timeframe is below chart
+if timeframe.in_seconds(tr_currentTf) < timeframe.in_seconds()
+    runtime.error(str.format(
+         "Cannot plot ratings from the ''{0}'' timeframe on the current chart. Select a higher timeframe.", tr_currentTf))
+
+//---------------------------------------------------------------------------------------------------------------------}
+// PLOTS — WAVETREND
+//---------------------------------------------------------------------------------------------------------------------{
+// Zero & levels
+plot(0,           title="WT Zero",   color=color.gray,   linewidth=1)
+hline(wt_obLevel1,  title="WT OB1",  color=color.new(color.red,   20), linestyle=hline.style_solid)
+hline(wt_osLevel1,  title="WT OS1",  color=color.new(color.green, 20), linestyle=hline.style_solid)
+hline(wt_obLevel2,  title="WT OB2",  color=color.new(color.red,   40), linestyle=hline.style_dashed)
+hline(wt_osLevel2,  title="WT OS2",  color=color.new(color.green, 40), linestyle=hline.style_dashed)
+
+// WaveTrend lines
+plot(wt_showWT ? wt1 : na,       title="WT1 (Wave)",     color=color.new(color.green, 0),  linewidth=2)
+plot(wt_showWT ? wt2 : na,       title="WT2 (Signal)",   color=color.new(color.red,   0),  style=plot.style_circles, linewidth=2)
+plot(wt_showWT ? wt1 - wt2 : na, title="WT Cross",       color=color.new(color.blue,  80), style=plot.style_area)
+
+// Crossover shapes for WT signals
+wtBull = ta.crossover(wt1,  wt2) and wt1 < wt_osLevel1
+wtBear = ta.crossunder(wt1, wt2) and wt1 > wt_obLevel1
+plotshape(wt_showWT and wtBull ? wt2 : na, title="WT Buy",  location=location.absolute, style=shape.triangleup,   size=size.tiny, color=color.lime)
+plotshape(wt_showWT and wtBear ? wt2 : na, title="WT Sell", location=location.absolute, style=shape.triangledown, size=size.tiny, color=color.red)
+
+//---------------------------------------------------------------------------------------------------------------------}
+// PLOTS — VFI
+//---------------------------------------------------------------------------------------------------------------------{
+plot(vfi_showHisto and vfi_showVFI ? vfi_d   : na, title="VFI Histogram", style=plot.style_histogram, color=color.new(color.gray, 50), linewidth=3)
+plot(vfi_showVFI ? vfi_signal : na,                title="VFI Signal",    color=color.orange,          linewidth=1)
+plot(vfi_showVFI ? vfi_val    : na,                title="VFI",           color=color.new(color.teal, 0), linewidth=2)
+hline(0, title="VFI Zero", color=color.new(color.gray, 50), linestyle=hline.style_dotted)
+
+//---------------------------------------------------------------------------------------------------------------------}
+// PLOTS — TECHNICAL RATINGS
+//---------------------------------------------------------------------------------------------------------------------{
+plot(tr_showTR ? tr_userRating : na, "Rating (indicator TF)",
+     color.new(tr_gradColor, 50 - tr_gradLvl * 10), 1, plot.style_columns)
+
+hline( 1,    color = color.new(tr_colBuy,  50), linestyle = hline.style_solid)
+hline( 0.5,  color = color.new(tr_colBuy,  50), linestyle = hline.style_dashed)
+hline(-1,    color = color.new(tr_colSell, 50), linestyle = hline.style_solid)
+hline(-0.5,  color = color.new(tr_colSell, 50), linestyle = hline.style_dashed)
+
+//---------------------------------------------------------------------------------------------------------------------}
+// ALERTS
+//---------------------------------------------------------------------------------------------------------------------{
+// WaveTrend
+alertcondition(wtBull, "WT Buy Signal",  "WaveTrend crossed up in OS zone")
+alertcondition(wtBear, "WT Sell Signal", "WaveTrend crossed down in OB zone")
+alertcondition(ta.crossover(wt1, wt2),   "WT Cross Up",   "WaveTrend WT1 crossed above WT2")
+alertcondition(ta.crossunder(wt1, wt2),  "WT Cross Down", "WaveTrend WT1 crossed below WT2")
+
+// VFI
+alertcondition(ta.crossover(vfi_val,  0), "VFI Cross Above 0", "VFI crossed above zero (bullish)")
+alertcondition(ta.crossunder(vfi_val, 0), "VFI Cross Below 0", "VFI crossed below zero (bearish)")
+
+// Tech Ratings
+alertcondition(ta.crossunder(tr_userRating, -TR_LEVEL_WEAK),   "TR Sell",        "Ratings changed to Sell")
+alertcondition(ta.crossover(tr_userRating,   TR_LEVEL_WEAK),   "TR Buy",         "Ratings changed to Buy")
+alertcondition(ta.crossunder(tr_userRating, -TR_LEVEL_STRONG), "TR Strong Sell", "Ratings changed to Strong Sell")
+alertcondition(ta.crossover(tr_userRating,   TR_LEVEL_STRONG), "TR Strong Buy",  "Ratings changed to Strong Buy")
+//---------------------------------------------------------------------------------------------------------------------}
